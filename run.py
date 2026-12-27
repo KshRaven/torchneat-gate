@@ -43,17 +43,16 @@ def main() -> None:
         task = xor(args.inputs or 2, args.base, args.distractors)
     else:
         task = multiplexer(args.inputs or 1, args.base)
-    settings = Settings(**{"stop_when_solved": True, **parse(args.set)})
+    sweeping = args.sweep is not None
+    settings = Settings(**{"stop_when_solved": True, "verbose": 1 if sweeping else 2, **parse(args.set)})
     gate = parse(args.gate)
 
-    def report(row: dict) -> None:
-        print("  ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in row.items()), flush=True)
-
-    if args.sweep is None:
-        frame = compare([task], {"none": None, "gate": gate}, settings, args.seeds, report)
-    else:
-        frame = sweep([task], args.sweep or None, gate, settings, args.seeds, report)
+    if sweeping:
+        frame = sweep([task], args.sweep or None, gate, settings, args.seeds)
         print("\n" + best_values(frame).to_string(index=False))
+    else:
+        frame = compare([task], {"none": None, "gate": gate}, settings, args.seeds)
+        print("\n" + frame.to_string(index=False))
     if args.output:
         frame.to_csv(args.output, index=False)
 

@@ -20,8 +20,8 @@ python run.py xor --distractors 4 --sweep mode levels noise --output sweep.csv
 python run.py mux --gate dynamic_mode=linear --set model=route hidden=16
 pytest
 ```
-`Gate` must be present in the installed torchneat. If the release does not have it, install
-`git+https://github.com/KshRaven/torchneat.git`.
+On an NVIDIA GPU install `torchneat[gpu]`, or run `torchneat-install` if the driver is older than CUDA 13.
+`gatelab.report.gpu_report()` prints why a GPU is not used.
 
 ## Notebook
 `notebooks/gate.ipynb` runs top to bottom, locally or on Colab, using the GPU when torchneat reports one.

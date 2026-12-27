@@ -1,6 +1,7 @@
 """NEAT training of one model on one task, recording what the gate does every generation."""
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -12,9 +13,12 @@ from torch import Tensor
 from torchneat.utils.storage import set_storage_location
 
 from .models import MODELS
+from .report import Progress, duration, say, show_model, show_setup
 from .tasks import Split, Task
 
-__all__ = ["Settings", "Result", "train"]
+__all__ = ["Settings", "Result", "neat_settings", "train"]
+
+_compiled = False       # numba kernels are compiled on first use
 
 
 @dataclass(frozen=True)
@@ -43,6 +47,9 @@ class Settings:
     device: str = "cpu"
     dtype: torch.dtype = torch.float32
     storage: str = "storage"
+    # output
+    verbose: int = 2                # 0 silent, 1 one line per run, 2 setup, model and generations
+    log_every: int = 10
 
     def replace(self, **changes) -> "Settings":
         return replace(self, **changes)
@@ -71,11 +78,9 @@ class Result:
         return self.history[-1]
 
 
-def _config(settings: Settings, seed: int) -> tn.Config:
-    directory = Path(settings.storage)
-    set_storage_location(str(directory) + "/")
-    config = tn.Config("gatelab", str(directory / "configs"))
-    sections = {
+def neat_settings(settings: Settings, seed: int) -> dict[str, dict]:
+    """NEAT configuration values by config section."""
+    return {
         "general": dict(min_pop_size=settings.genomes, seed=seed),
         "genome": dict(
             init_type="normal", weight_init_mean=0.0, weight_init_std=settings.weight_std,
@@ -89,6 +94,12 @@ def _config(settings: Settings, seed: int) -> tn.Config:
         "species": dict(compatibility_threshold=np.inf),
         "stagnation": dict(max_stagnation=1, species_elitism=1),
     }
+
+
+def _config(sections: dict[str, dict], storage: str) -> tn.Config:
+    directory = Path(storage)
+    set_storage_location(str(directory) + "/")
+    config = tn.Config("gatelab", str(directory / "configs"))
     for section, values in sections.items():
         for name, value in values.items():
             setattr(getattr(config, section), name, value)
@@ -104,20 +115,35 @@ def _accuracy(outputs: Tensor, target: Tensor, base: int) -> Tensor:
 
 def train(
     task: Task, gate: dict | None = None, settings: Settings | None = None, seed: int = 0,
-    report: Callable[[dict], None] | None = None,
+    report: Callable[[dict], None] | None = None, label: str = "", progress: Progress | None = None,
+    describe: bool = True,
 ) -> Result:
     """Evolve a model on ``task``. ``gate`` holds ``mn.Gate`` arguments; ``None`` trains without a gate."""
+    global _compiled
     settings = settings or Settings()
+    loud, detail = settings.verbose >= 1, settings.verbose >= 2
+    start = time.perf_counter()
+    name = " | ".join(filter(None, [progress.position if progress else "", task.name, label, f"seed {seed}"]))
+    if loud:
+        say(f"\n> {name}")
     tn.set_device(settings.device)
     torch.manual_seed(seed)
     task = task.to(settings.device, settings.dtype)
     if gate is not None and "init_open" in gate:
         gate = {"init_std": settings.weight_std, **gate}
+    neat = neat_settings(settings, seed)
+    if detail and describe:
+        show_setup(task, gate, settings, neat)
+        say("  building model")
     model = MODELS[settings.model](
         task.inputs, settings.hidden, settings.layers, gate=gate, gate_at=settings.gate_at, norm=settings.norm,
         levels=settings.levels, device=settings.device, dtype=settings.dtype,
     )
-    population = tn.Population(settings.genomes, model, _config(settings, seed), init_reporter=False, genera=1)
+    if loud and (detail or not _compiled):
+        say(f"  creating population of {settings.genomes} genomes on {settings.device}")
+    population = tn.Population(settings.genomes, model, _config(neat, settings.storage), init_reporter=False, genera=1)
+    if detail and describe:
+        show_model(model)
     result = Result(task, seed)
     noisy = model.gate is not None and model.gate.noise > 0
 
@@ -172,8 +198,32 @@ def train(
         if report:
             report(row)
 
+        number = row["generation"]
+        first_solve = result.solved_at == number
+        if detail and (number == 1 or number % max(1, settings.log_every) == 0
+                       or number == settings.generations or first_solve):
+            spent = time.perf_counter() - began
+            left = spent / number * (settings.generations - number)
+            gates = "".join(f" | {key} {row[key]:.2f}" for key in ("passed", "relevant", "distractor") if key in row)
+            say(f"  gen {number:4}/{settings.generations} | loss {row['loss']:.4f} | acc {row['accuracy']:.0%}"
+                f" | test {row['test_accuracy']:.0%}{gates} | {duration(spent)} elapsed, {duration(left)} left"
+                + (" | solved" if first_solve else ""))
+
+    if loud and not _compiled:
+        say("  generation 1: numba compiles its kernels on first use, so this one takes longer")
+    began = time.perf_counter()
     for _ in range(settings.generations):
         population.run(evaluate, generations=1, verbose=False)
+        _compiled = True
         if settings.stop_when_solved and result.solved_at:
             break
+    if loud:
+        solved = f"solved at generation {result.solved_at}" if result.solved_at else "not solved"
+        final = result.final
+        say(f"  finished in {duration(time.perf_counter() - start)}: {solved}, "
+            f"loss {final['loss']:.4f}, accuracy {final['accuracy']:.0%}")
+    if progress:
+        line = progress.finish()
+        if loud:
+            say(f"  {line}")
     return result
