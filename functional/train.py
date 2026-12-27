@@ -1,4 +1,7 @@
-"""NEAT optimisation of one variant on one task, with the classification loss as the direct fitness."""
+"""NEAT optimisation of one variant on one task, with the classification loss as the direct fitness.
+
+Seeds are trained together: each one is a genus of a single population with its own task data, so one forward pass
+evaluates every genome of every seed while reproduction stays within a seed."""
 from __future__ import annotations
 
 import time
@@ -14,11 +17,12 @@ from torchneat.utils.storage import set_storage_location
 from .model import BenchModel
 from .tasks import make_task
 
-__all__ = ["run", "neat_settings", "DEFAULTS"]
+__all__ = ["run", "run_seeds", "neat_settings", "DEFAULTS"]
 
 DEFAULTS = dict(
-    genomes=128, generations=50, records=1024, batch=512, dim=32, penalty=0.05, seed=0, device="cpu",
-    weight_std=0.5, mutate_power=0.1, darwin=0.5,
+    genomes=256, generations=40, records=512, batch=256, test_records=2048, dim=32, penalty=0.2, seed=0, device="auto",
+    weight_std=0.5, mutate_power=0.1, darwin=0.5, log_every=5,
+    log_fitness=True,
 )
 
 
@@ -33,7 +37,7 @@ def neat_settings(settings: dict) -> dict[str, dict]:
         ),
         "reproduction": dict(
             min_species_size=settings["genomes"], purge=1, survival_threshold=0.50, darwin_multiplier=0.50,
-            elitism=0.50,
+            elitism=0.50, cross_threshold=0.0,
         ),
         "species": dict(compatibility_threshold=np.inf),
         "stagnation": dict(max_stagnation=1, species_elitism=1),
@@ -49,70 +53,115 @@ def _config(settings: dict, directory: Path) -> tn.Config:
     return config
 
 
-def _selection(gains: torch.Tensor, relevant: torch.Tensor) -> tuple[float, float]:
-    """Precision and recall of the open gates against the relevant features."""
-    opened = gains > 0
-    hit = (opened & relevant).sum().item()
-    return hit / max(opened.sum().item(), 1), hit / max(relevant.sum().item(), 1)
-
-
 def run(
     task_name: str, model_options: dict, settings: dict | None = None, output: str = "storage",
     report: Callable[[str, int, dict], None] | None = None, capture: dict | None = None,
 ) -> dict:
-    """Train and return the metrics of the last generation's best genome (test split, gate noise off).
+    """``run_seeds`` for the single seed in ``settings``."""
+    seed = {**DEFAULTS, **(settings or {})}["seed"]
+    return run_seeds(task_name, model_options, [seed], settings, output, report, capture)[0]
 
-    ``report(stage, generation, metrics)`` is called at every setup step and after every generation.
-    ``capture`` receives ``gains`` and ``relevant`` (records, features) of the final best genome for plotting.
+
+def run_seeds(
+    task_name: str, model_options: dict, seeds: list[int], settings: dict | None = None, output: str = "storage",
+    report: Callable[[str, int, dict], None] | None = None, capture: dict | None = None, history: list | None = None,
+) -> list[dict]:
+    """Train every seed at once and return, per seed, the metrics of its best genome (test split, gate noise off).
+
+    ``report(stage, generation, metrics)`` is called at every setup step and after every generation, with the metrics
+    averaged over the seeds. ``history`` receives one entry per seed every ``log_every`` generations. ``capture``
+    receives ``gains`` and ``relevant`` (records, features) of the last seed's final best genome for plotting.
+    ``seconds`` and ``evaluate`` are those of the whole batch.
     """
     report = report or (lambda *_: None)
-    settings = {**DEFAULTS, **(settings or {})}
+    settings = {**DEFAULTS, **(settings or {}), "seed": seeds[0]}
     device = settings["device"]
-    tn.set_device(device)
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    tn.set_device(device)                               # NEAT backend: reproduction and parameter updates
     directory = Path(output)
     set_storage_location(str(directory) + "/")
-    torch.manual_seed(settings["seed"])
+    torch.manual_seed(seeds[0])
 
     report("building task data", 0, {})
-    task = make_task(task_name, settings["records"], settings["seed"], device)
+    tasks = [make_task(task_name, settings["records"], seed, device, test=settings["test_records"]) for seed in seeds]
+    train_x, train_y = (torch.stack([getattr(task.train, name) for task in tasks]) for name in ("x", "y"))
+    test_x, test_y, relevant = (torch.stack([getattr(task.test, name) for task in tasks])
+                                for name in ("x", "y", "relevant"))
     report("building model", 0, {})
-    model = BenchModel(task.features, task.classes, settings["dim"], device=device, **model_options)
+    model = BenchModel(tasks[0].features, tasks[0].classes, settings["dim"], device=device, **model_options)
     report("creating population", 0, {})
-    population = tn.Population(settings["genomes"], model, _config(settings, directory), init_reporter=False)
-    result: dict = {}
+    population = tn.Population(
+        settings["genomes"], model, _config(settings, directory), init_reporter=False, genera=len(seeds),
+    )
+    results: list[dict] = [{} for _ in seeds]
+    state = {"generation": 0, "evaluate": 0.0}
 
     @torch.no_grad()
     def evaluate(pop: tn.Population, **_):
+        began = time.perf_counter()
+        slot_of = {genus: slot for slot, genus in enumerate(pop.genera)}
         keys = list(pop.genomes)
+        slots = [slot_of[pop.genomes[key].genus] for key in keys]
+        rows = torch.tensor(slots, device=device)
         model.train()                                   # gate noise on while genomes are compared
-        index = torch.randperm(len(task.train.y), device=device)[:settings["batch"]]
-        x = task.train.x[index].unsqueeze(0).expand(len(keys), -1, -1)
-        y = task.train.y[index]
+        index = torch.randperm(train_y.shape[1], device=device)[:settings["batch"]]
+        x = train_x[:, index][rows]                     # (genomes of all seeds, batch, features)
+        y = train_y[:, index][rows]
         logits, gains = model(x, keys=keys)
-        loss = F.cross_entropy(logits.flatten(0, 1), y.repeat(len(keys)), reduction="none").view(len(keys), -1).mean(1)
-        score = loss if gains is None else loss + settings["penalty"] * (gains > 0).float().mean((1, 2))
-        for key, value in zip(keys, score.tolist()):
+        loss = F.cross_entropy(logits.flatten(0, 1), y.flatten(), reduction="none").view(len(keys), -1).mean(1)
+        # log10 widens the gaps between low losses, which parent selection weights by value
+        score = loss.clamp_min(1e-12).log10() if settings["log_fitness"] else loss
+        if gains is not None:
+            score = score + settings["penalty"] * (gains > 0).float().mean((1, 2))
+        values = score.tolist()                          # one transfer for the whole population
+        for key, value in zip(keys, values):
             pop.genomes[key].fitness = -value
 
+        generation = state["generation"]
+        if generation % settings["log_every"] == 0 or generation == settings["generations"]:
+            best: list = [None] * len(seeds)
+            for value, key, slot in zip(values, keys, slots):
+                if best[slot] is None or value < best[slot][0]:
+                    best[slot] = (value, key)
+            measure([key for _, key in best])
+            if history is not None:
+                history.extend({"seed": s, "generation": generation, **r} for s, r in zip(seeds, results))
+        state["evaluate"] += time.perf_counter() - began
+
+    def measure(best: list[int]) -> None:
+        """One forward pass for the best genome of every seed."""
         model.eval()
-        best = [keys[int(score.argmin())]]
-        logits, gains = model(task.test.x.unsqueeze(0), keys=best)
-        result.update(
-            loss=F.cross_entropy(logits[0], task.test.y).item(),
-            accuracy=(logits[0].argmax(-1) == task.test.y).float().mean().item(),
-        )
+        logits, gains = model(test_x, keys=best)
+        names = ["loss", "accuracy"]
+        columns = [
+            F.cross_entropy(logits.flatten(0, 1), test_y.flatten(), reduction="none").view_as(test_y).mean(1),
+            (logits.argmax(-1) == test_y).float().mean(1),
+        ]
         if gains is not None:
-            result["open"] = (gains > 0).float().mean().item()
+            names.append("open")
+            columns.append((gains > 0).float().mean((1, 2)))
             if model.where == "input":
-                result["precision"], result["recall"] = _selection(gains[0], task.test.relevant)
-                result["chance"] = task.test.relevant.float().mean().item()   # precision of a random selection
-                if capture is not None:
-                    capture.update(gains=gains[0, :64].cpu(), relevant=task.test.relevant[:64].cpu())
+                opened = (gains > 0).expand_as(relevant)
+                hit = (opened & relevant).sum((1, 2))
+                names += ["precision", "recall", "chance"]      # chance: precision of a random selection
+                columns += [
+                    hit / opened.sum((1, 2)).clamp_min(1), hit / relevant.sum((1, 2)).clamp_min(1),
+                    relevant.float().mean((1, 2)),
+                ]
+                if capture is not None and state["generation"] == settings["generations"]:
+                    capture.update(gains=gains[-1, :64].cpu(), relevant=relevant[-1, :64].cpu())
+        for result, row in zip(results, torch.stack(columns, 1).tolist()):
+            result.update(zip(names, row))
 
     start = time.perf_counter()
-    report(f"first generation on {device}", 0, {})
+    report(f"first generation on {device} (NEAT backend: {tn.get_device()})", 0, {})
     for generation in range(settings["generations"]):
+        state["generation"] = generation + 1
         population.run(evaluate, generations=1, verbose=False)
-        report("evolving", generation + 1, result)
-    result["seconds"] = round(time.perf_counter() - start, 1)
-    return result
+        mean = {name: sum(r[name] for r in results) / len(results) for name in results[0]}
+        report("evolving", generation + 1, mean)
+    seconds, spent = round(time.perf_counter() - start, 1), round(state["evaluate"], 1)
+    for result in results:
+        result.update(evaluate=spent, seconds=seconds)      # the rest of `seconds` is evolution
+    return results

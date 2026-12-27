@@ -64,9 +64,9 @@ class Dashboard:
             if self.rows:
                 self.console.print(self._table(self.rows))
 
-    def begin(self, task: str, variant: str, options: str, seed: int, notes: dict[str, str] | None = None) -> None:
+    def begin(self, task: str, variant: str, options: str, seeds: list[int], notes: dict[str, str] | None = None) -> None:
         self.notes = notes or {}
-        self.label = f"{task} / {variant}" + (f" [{options}]" if options else "") + f" / seed {seed}"
+        self.label = f"{task} / {variant}" + (f" [{options}]" if options else "") + f" / seeds {', '.join(map(str, seeds))}"
         self.stage, self.current, self.history, self.generation = "starting", {}, [], 0
         self.run_started = time.perf_counter()
         if self.plain:
@@ -87,15 +87,15 @@ class Dashboard:
                 f"({_clock(now - self.run_started)})", markup=False, highlight=False,
             )
 
-    def finish(self, task: str, variant: str, options: str, seed: int, result: dict) -> None:
+    def finish(self, task: str, variant: str, options: str, seeds: list[int], results: list[dict]) -> None:
         self.done += 1
         self.generation = 0
-        row = (task, variant, options, str(seed),
-               *(f"{result[k]:.3f}" if k in result else "-" for k in self.metrics))
-        self.rows.append(row)
-        if self.plain:
-            line = f"[green]✓[/] {task:8} {variant:12} {options} seed={seed}  {self._values(result)}"
-            self.console.print(line, highlight=False)
+        for seed, result in zip(seeds, results):
+            self.rows.append((task, variant, options, str(seed),
+                              *(f"{result[k]:.3f}" if k in result else "-" for k in self.metrics)))
+            if self.plain:
+                line = f"[green]✓[/] {task:8} {variant:12} {options} seed={seed}  {self._values(result)}"
+                self.console.print(line, highlight=False)
 
     def _values(self, values: dict) -> str:
         return "  ".join(f"{k}={values[k]:.3f}" for k in self.metrics if k in values)

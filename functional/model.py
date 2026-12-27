@@ -18,7 +18,7 @@ class BenchModel(mn.Model):
 
     def __init__(
         self, inputs: int, classes: int, dim: int = 32, gate: dict | None = None, where: str = "input",
-        normalize: bool = True, residual: bool = True, activation: type[nn.Module] = nn.Tanh,
+        normalize: bool = False, residual: bool = False, activation: type[nn.Module] = nn.SiLU,
         device: str = "cpu", dtype: torch.dtype = torch.float32,
     ):
         super().__init__()

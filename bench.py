@@ -21,11 +21,11 @@ print("loading torch and torchneat ...", flush=True)
 
 from functional.info import TASK_INFO, changes, sections, show
 from functional.tasks import TASKS
-from functional.train import DEFAULTS, run
+from functional.train import DEFAULTS, run_seeds
 from functional.ui import Dashboard
 from functional.variants import VARIANTS
 
-METRICS = ("loss", "accuracy", "open", "precision", "chance", "recall", "seconds")
+METRICS = ("loss", "accuracy", "open", "precision", "chance", "recall", "evaluate", "seconds")
 
 
 def value(text: str):
@@ -76,10 +76,10 @@ def main(argv=None) -> None:
                 model["gate"] = {**base["gate"], **extra}
             label = " ".join(f"{k}={v}" for k, v in extra.items())
             notes = {"task": TASK_INFO[task], "gate": changes(name, extra)}
-            jobs.extend((task, name, label, model, seed, notes) for seed in args.seeds)
+            jobs.append((task, name, label, model, notes))
 
     used = {**DEFAULTS, **settings}
-    header = (f"{len(jobs)} runs, {used['generations']} generations of {used['genomes']} genomes "
+    header = (f"{len(jobs)} batches of {len(args.seeds)} seeds, {used['generations']} generations of {used['genomes']} genomes "
               f"on {used['device']}, results in {path}")
     groups: dict[tuple, list[dict]] = {}
     show(Console(), sections(args.tasks, args.variants, settings, args.seeds, axes))
@@ -87,13 +87,14 @@ def main(argv=None) -> None:
             Dashboard(len(jobs), used["generations"], header, METRICS, args.plain) as view:
         writer = csv.DictWriter(file, fields)
         writer.writeheader()
-        for task, name, label, model, seed, notes in jobs:
-            view.begin(task, name, label, seed, notes)
-            metrics = run(task, model, {**settings, "seed": seed}, report=view.report)
-            writer.writerow(dict(task=task, variant=name, options=label, seed=seed, **metrics))
+        for task, name, label, model, notes in jobs:
+            view.begin(task, name, label, args.seeds, notes)
+            rows = run_seeds(task, model, args.seeds, settings, report=view.report)
+            for seed, metrics in zip(args.seeds, rows):
+                writer.writerow(dict(task=task, variant=name, options=label, seed=seed, **metrics))
             file.flush()
-            groups.setdefault((task, name, label), []).append(metrics)
-            view.finish(task, name, label, seed, metrics)
+            groups[task, name, label] = rows
+            view.finish(task, name, label, args.seeds, rows)
 
     print("\n| task | variant | options | " + " | ".join(METRICS[:-1]) + " |")
     print("|" + "---|" * (3 + len(METRICS) - 1))

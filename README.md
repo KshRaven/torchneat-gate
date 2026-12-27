@@ -36,14 +36,19 @@ Test split, best genome of the last generation, gate noise off.
 python bench.py --list
 python bench.py --tasks context routing --variants baseline static dynamic linear --seeds 0 1 2
 python bench.py --variants dynamic --grid init_open=0.7,0.9,0.99 mode=hard,ste
-python bench.py --variants dynamic --set penalty=0.05 generations=300 device=cuda
+python bench.py --variants dynamic --seeds 0 1 2 --set penalty=0.4 genomes=512
 ```
+
+Fitness is `-(log10(loss) + penalty * open)`; `--set log_fitness=False` uses the loss itself. Reported losses are unscaled.
+
+Seeds train together, one genus each in a shared population, so every genome is evaluated in one forward pass.
+More seeds or genomes make better use of a GPU. A seed's result depends on the other seeds in its batch.
 
 A live view shows the current stage, generation, time left, metrics and finished runs. `--plain` prints lines instead,
 which is also what happens when the output is not a terminal.
 
 `--grid` takes any `mn.Gate` argument. `--set` changes the training settings in `functional/train.py`.
-The `no_norm` and `no_residual` variants isolate the effect of normalisation and the residual path.
+The `norm` and `residual` variants isolate the effect of normalisation and the residual path.
 `bench.ipynb` runs the tests and the benchmark on Colab or another cloud runtime, with a GPU when one is available,
 and plots accuracy, learning curves and the opened gates. Use `--seeds 0 1 2` before reading small differences
 between variants.

@@ -29,8 +29,8 @@ VARIANT_INFO = {
     "levels4":     "4 gate levels",
     "rescale":     "rescaled output",
     "quiet":       "no gate noise",
-    "no_norm":     "without layer normalisation",
-    "no_residual": "without the residual path",
+    "norm":        "with layer normalisation",
+    "residual":    "with the residual path",
     "embed":       "gate on the embedded features",
 }
 METRIC_INFO = {
@@ -40,12 +40,14 @@ METRIC_INFO = {
     "precision": "open gates that are relevant features",
     "chance":    "precision of a random selection",
     "recall":    "relevant features that are open",
-    "seconds":   "training time",
+    "evaluate":  "seconds of the seed batch spent evaluating genomes",
+    "seconds":   "training time of the seed batch, evaluation and evolution",
 }
 TEST_INFO = {
     "test_shapes_and_seed":                "tasks have consistent shapes and repeat for the same seed",
     "test_irrelevant_features_do_not_matter": "every sample of a task depends on the same number of features",
     "test_short_run":                      "2 generations of 8 genomes for baseline, dynamic and embed on context",
+    "test_batched_seeds":                  "two seeds trained in one population report separately",
 }
 
 

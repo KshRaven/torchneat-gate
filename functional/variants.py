@@ -25,7 +25,7 @@ VARIANTS: dict[str, dict] = {
     "levels4":      _gated(levels=4),
     "rescale":      _gated(rescale=True),
     "quiet":        _gated(noise=0.0, noise_learn=False),
-    "no_norm":      {**_gated(), "normalize": False},
-    "no_residual":  {**_gated(), "residual": False},
+    "norm":         {**_gated(), "normalize": True},
+    "residual":     {**_gated(), "residual": True},
     "embed":        {**_gated(), "where": "embed"},
 }
