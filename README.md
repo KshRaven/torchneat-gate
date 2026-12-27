@@ -1,58 +1,55 @@
-# gate-bench
+# torchneat-gate
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/KshRaven/torchneat-gate/blob/main/bench.ipynb)
+Small logic problems for studying `torchneat.nn.Gate`: what it filters, when, and which argument values make good
+defaults. Everything runs on a CPU, with an optional GPU.
 
-Baselines for `torchneat.nn.Gate`. NEAT optimises the classification loss directly, so gate settings can be compared
-without the variance of reinforcement learning.
+## What the gate can do
+| Use | Setting | Behaviour |
+|---|---|---|
+| Passive filter | `static=True` | one mask learned from the weights, the same for every record |
+| Active filter | `static=False` | each input's gate also depends on its own value |
+| Router | `static=False, dynamic_mode="linear"` | each gate depends on all inputs |
 
-```
-pip install -e "../torchneat[gpu]"     # drop [gpu] without an NVIDIA GPU
+`hard` and `ste` are identical under NEAT, which computes no gradients. `soft` passes a fraction of each input.
+
+## Quick start
+```bash
 pip install -r requirements.txt
-python bench.py
+python run.py xor --gate static=False noise=0.25
+python run.py xor --distractors 4 --sweep mode levels noise --output sweep.csv
+python run.py mux --gate dynamic_mode=linear --set model=route hidden=16
 pytest
 ```
+`Gate` must be present in the installed torchneat. If the release does not have it, install
+`git+https://github.com/KshRaven/torchneat.git`.
 
-## Tasks
+## Notebook
+`notebooks/gate.ipynb` runs top to bottom, locally or on Colab, using the GPU when torchneat reports one.
 
-| task | label depends on | measures |
-|---|---|---|
-| `noise` | 4 fixed features of 32 | static selection |
-| `context` | one of two blocks, picked by a flag | input dependent selection |
-| `routing` | one of four blocks, picked by a one-hot code | several routes |
-| `xor` | sign of a product of 2 features of 16 | selection with a non-linear rule |
+| Section | Contents |
+|---|---|
+| 1 | 2-input XOR, gates over generations and per record, oversized networks |
+| 2 | modes, levels and the sweep over every option |
+| 3 | 3 inputs, base 3, distractors, gate penalty |
+| 4 | multiplexer, elementwise against linear, split-subtract model |
 
-## Metrics
+## Layout
+| File | Contents |
+|---|---|
+| `gatelab/tasks.py` | XOR and multiplexer truth tables |
+| `gatelab/models.py` | `DenseNet`, `RouteNet`, `BinaryStepper`, `PRESET` |
+| `gatelab/evolve.py` | training, `Settings` and the per-generation history |
+| `gatelab/sweep.py` | option values and comparisons |
+| `gatelab/plots.py` | tables and figures |
 
-Test split, best genome of the last generation, gate noise off.
+## Reading the results
+| Column | Meaning |
+|---|---|
+| `solved` | share of seeds that got every training record right |
+| `generations` | median generations to get there |
+| `test_accuracy` | accuracy with fresh distractor values |
+| `relevant` | mean gain on inputs the target depends on, ideally 1 |
+| `distractor` | mean gain on the other inputs, ideally 0 |
 
-- `loss`, `accuracy`: compare against `baseline` (no gate) on the same task and seed.
-- `open`: share of open gates.
-- `chance`: the precision of a random selection. A gate is only selecting when `precision` is well above it.
-- `precision`, `recall`: open gates against the features the label depends on (`where="input"` only).
-
-## Comparing settings
-
-```
-python bench.py --list
-python bench.py --tasks context routing --variants baseline static dynamic linear --seeds 0 1 2
-python bench.py --variants dynamic --grid init_open=0.7,0.9,0.99 mode=hard,ste
-python bench.py --variants dynamic --seeds 0 1 2 --set penalty=0.4 genomes=512
-```
-
-Fitness is `-(log10(loss) + penalty * open)`; `--set log_fitness=False` uses the loss itself. Reported losses are unscaled.
-
-Seeds train together, one genus each in a shared population, so every genome is evaluated in one forward pass.
-More seeds or genomes make better use of a GPU. A seed's result depends on the other seeds in its batch.
-
-A live view shows the current stage, generation, time left, metrics and finished runs. `--plain` prints lines instead,
-which is also what happens when the output is not a terminal.
-
-`--grid` takes any `mn.Gate` argument. `--set` changes the training settings in `functional/train.py`.
-The `norm` and `residual` variants isolate the effect of normalisation and the residual path.
-`bench.ipynb` runs the tests and the benchmark on Colab or another cloud runtime, with a GPU when one is available,
-and plots accuracy, learning curves and the opened gates. Use `--seeds 0 1 2` before reading small differences
-between variants.
-
-`bench.py`, `bench.ipynb` and `pytest` list the settings, variants and tasks in use before running.
-
-New set-ups go in `functional/variants.py`, new tasks in `functional/tasks.py`.
+Fitness is `-(log10(mse) + penalty * mean gain)`. A swept value is worth making a default only if it holds up across
+tasks and more seeds.

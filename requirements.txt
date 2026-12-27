@@ -1,5 +1,6 @@
-numpy
 torch
-pytest
 torchneat
-rich
+numpy
+pandas
+matplotlib
+pytest
